@@ -1,0 +1,9 @@
+{
+  "tailscale": {
+    "version": "1.106.7",
+    "commit": "d2641f8fb86254fe12d145ff57e6846603ef0257",
+    "source": "github-tags",
+    "last_checked": "2026-12-19T00:00:00Z"
+  },
+  "last_update": "2026-12-19T00:00:00Z"
+}

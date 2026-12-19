@@ -1,0 +1,239 @@
+#!/bin/bash
+# check_versions.sh - Check for a new stable Tailscale release (derper)
+# Auto-commits and pushes changes when a new version is detected
+
+set -e
+
+# Configuration
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VERSIONS_FILE="$SCRIPT_DIR/versions.json"
+# Repo COPR builds from; must match TAILSCALE_REPO in .copr/Makefile
+TAILSCALE_REPO="https://github.com/tailscale/tailscale.git"
+
+# Parse command line arguments
+MODE="check"
+DRY_RUN=0
+FORCE=0
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --update)
+            MODE="update"
+            shift
+            ;;
+        --check-only)
+            MODE="check"
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --force)
+            FORCE=1
+            shift
+            ;;
+        --help)
+            echo "Usage: $0 [--check-only|--update] [--dry-run] [--force]"
+            echo "  --check-only  Check for updates but don't modify anything (default)"
+            echo "  --update      Update versions.json and commit+push if changed"
+            echo "  --dry-run     Show what would be done without making changes"
+            echo "  --force       Force update even if versions haven't changed"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1"
+            exit 1
+            ;;
+    esac
+done
+
+# Function to get current timestamp
+get_timestamp() {
+    date -u +"%Y-%m-%dT%H:%M:%SZ"
+}
+
+# Function to get the latest stable Tailscale release
+# Prints "<version> <commit>". Tags are the only source: stable releases are
+# tagged vX.Y.Z with an even Y, unstable minors only get vX.Y.0-pre tags.
+# A second source (the releases API) would disagree with the tags while a
+# release is being published and flap versions.json, as two sources did in
+# nginx-mod-nchan-copr.
+get_tailscale_release() {
+    local refs="" version="" commit="" attempt
+
+    for attempt in 1 2 3; do
+        refs=$(git ls-remote --tags "$TAILSCALE_REPO" 'refs/tags/v*' 2>/dev/null) && [ -n "$refs" ] && break
+        refs=""
+        sleep 10
+    done
+
+    if [ -z "$refs" ]; then
+        echo "Error: could not list tags of $TAILSCALE_REPO" >&2
+        return 1
+    fi
+
+    version=$(echo "$refs" | awk '{print $2}' \
+        | sed -n 's|^refs/tags/v\([0-9]*\.[0-9]*[02468]\.[0-9]*\)$|\1|p' \
+        | sort -V | tail -1)
+
+    # Hard-fail rather than emit a placeholder: committing "unknown" would
+    # fabricate a change and trigger a spurious COPR rebuild.
+    if [ -z "$version" ]; then
+        echo "Error: no stable vX.Y.Z tag found in $TAILSCALE_REPO" >&2
+        return 1
+    fi
+
+    # Annotated tags: the peeled ^{} entry is the commit. Lightweight tags
+    # have no ^{} entry and point at the commit directly.
+    commit=$(echo "$refs" | awk -v r="refs/tags/v$version^{}" '$2 == r {print $1}')
+    if [ -z "$commit" ]; then
+        commit=$(echo "$refs" | awk -v r="refs/tags/v$version" '$2 == r {print $1}')
+    fi
+    if [ -z "$commit" ]; then
+        echo "Error: could not resolve the commit of v$version" >&2
+        return 1
+    fi
+
+    echo "$version $commit"
+}
+
+# Function to read current versions from JSON
+read_current_versions() {
+    if [ -f "$VERSIONS_FILE" ]; then
+        CURRENT_VERSION=$(grep -A3 '"tailscale"' "$VERSIONS_FILE" | grep '"version"' | sed 's/.*"version": *"\([^"]*\)".*/\1/')
+        CURRENT_COMMIT=$(grep -A3 '"tailscale"' "$VERSIONS_FILE" | grep '"commit"' | sed 's/.*"commit": *"\([^"]*\)".*/\1/')
+    else
+        CURRENT_VERSION=""
+        CURRENT_COMMIT=""
+    fi
+}
+
+# Function to write versions to JSON
+write_versions() {
+    local version="$1"
+    local commit="$2"
+    local timestamp="$(get_timestamp)"
+
+    cat > "$VERSIONS_FILE" <<EOF
+{
+  "tailscale": {
+    "version": "$version",
+    "commit": "$commit",
+    "source": "github-tags",
+    "last_checked": "$timestamp"
+  },
+  "last_update": "$timestamp"
+}
+EOF
+}
+
+# Function to commit and push changes
+commit_and_push() {
+    local old_version="$1"
+    local new_version="$2"
+    local old_commit="$3"
+    local new_commit="$4"
+
+    cd "$SCRIPT_DIR"
+
+    # Configure git if needed (for CI environments)
+    if ! git config user.name >/dev/null 2>&1; then
+        git config user.name "Version Checker Bot"
+        git config user.email "bot@github-actions"
+    fi
+
+    # Stage the versions file
+    git add versions.json
+
+    # Create commit message
+    local commit_msg=""
+
+    if [ "$old_version" != "$new_version" ]; then
+        commit_msg="Auto-update versions: tailscale $old_version -> $new_version"
+    elif [ "$old_commit" != "$new_commit" ]; then
+        commit_msg="Auto-update versions: tailscale v$new_version retagged ${old_commit:0:9} -> ${new_commit:0:9}"
+    else
+        commit_msg="Force update versions.json"
+    fi
+
+    commit_msg="$commit_msg
+
+This commit triggers automatic COPR rebuild with latest versions.
+Generated by check_versions.sh on $(date -u +"%Y-%m-%d %H:%M:%S UTC")"
+
+    # Commit
+    git commit -m "$commit_msg"
+
+    # Push to origin
+    git push origin master
+}
+
+# Main execution
+echo "=== Version Check Script ==="
+echo "Mode: $MODE"
+echo "Checking versions at $(get_timestamp)"
+echo
+
+# Get current versions from file
+read_current_versions
+
+# Get latest version
+echo "Checking latest stable Tailscale release..."
+NEW_RELEASE=$(get_tailscale_release)
+NEW_VERSION=${NEW_RELEASE% *}
+NEW_COMMIT=${NEW_RELEASE#* }
+echo "Latest Tailscale release: $NEW_VERSION ($NEW_COMMIT)"
+echo
+
+# Compare versions
+VERSIONS_CHANGED=0
+if [ "$CURRENT_VERSION" != "$NEW_VERSION" ] || [ "$CURRENT_COMMIT" != "$NEW_COMMIT" ]; then
+    VERSIONS_CHANGED=1
+fi
+
+if [ $FORCE -eq 1 ]; then
+    echo "Force mode enabled - will update regardless of changes"
+    VERSIONS_CHANGED=1
+fi
+
+# Report status
+if [ $VERSIONS_CHANGED -eq 1 ]; then
+    echo "=== Version changes detected ==="
+    if [ "$CURRENT_VERSION" != "$NEW_VERSION" ]; then
+        echo "  tailscale: $CURRENT_VERSION -> $NEW_VERSION"
+    elif [ "$CURRENT_COMMIT" != "$NEW_COMMIT" ]; then
+        echo "  tailscale: v$NEW_VERSION retagged $CURRENT_COMMIT -> $NEW_COMMIT"
+    fi
+    echo
+
+    if [ "$MODE" = "update" ]; then
+        if [ $DRY_RUN -eq 1 ]; then
+            echo "DRY RUN: Would update versions.json"
+            echo "DRY RUN: Would commit with message about version changes"
+            echo "DRY RUN: Would push to origin/master"
+        else
+            echo "Updating versions.json..."
+            write_versions "$NEW_VERSION" "$NEW_COMMIT"
+            echo "versions.json updated"
+
+            echo "Committing and pushing changes..."
+            commit_and_push "$CURRENT_VERSION" "$NEW_VERSION" "$CURRENT_COMMIT" "$NEW_COMMIT"
+            echo "Changes committed and pushed successfully"
+        fi
+    else
+        echo "Running in check-only mode - no changes made"
+        echo "Run with --update to apply changes"
+    fi
+
+    # update mode: a successful apply is success; exit 1 only signals
+    # "changes available" to check-only callers (manual use)
+    if [ "$MODE" = "update" ] && [ $DRY_RUN -eq 0 ]; then
+        exit 0
+    fi
+    exit 1
+else
+    echo "=== No version changes detected ==="
+    echo "  tailscale: $CURRENT_VERSION (unchanged)"
+    exit 0
+fi

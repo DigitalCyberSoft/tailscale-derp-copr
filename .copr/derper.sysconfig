@@ -1,0 +1,13 @@
+# Options for derper.service. Run "derper -h" for every flag.
+#
+# The service already passes:
+#   -c /var/lib/derper/derper.key -certdir /var/lib/derper/certs
+
+# Required: the DNS name clients reach this server by. With the default
+# -certmode letsencrypt, this is the name the certificate is issued for.
+DERPER_HOSTNAME=
+
+# Any other flags, separated by spaces, for example:
+#   DERPER_FLAGS="-verify-clients"
+#   DERPER_FLAGS="-a :8443 -http-port -1 -certmode manual"
+DERPER_FLAGS=

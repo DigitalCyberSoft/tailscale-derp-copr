@@ -1,0 +1,75 @@
+name: Manual COPR Rebuild
+
+on:
+  # Manual trigger only
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: 'Force rebuild even if versions unchanged'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+        - 'true'
+        - 'false'
+      reason:
+        description: 'Reason for manual rebuild'
+        required: false
+        default: 'Manual rebuild requested'
+
+permissions:
+  contents: write
+
+jobs:
+  trigger-rebuild:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+      with:
+        token: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Configure git
+      run: |
+        git config --global user.name "GitHub Actions Bot"
+        git config --global user.email "actions@github.com"
+
+    - name: Force version update
+      if: inputs.force_rebuild == 'true'
+      env:
+        REASON: ${{ inputs.reason }}
+      run: |
+        chmod +x check_versions.sh
+        echo "Forcing version update to trigger COPR rebuild"
+        echo "Reason: $REASON"
+        # Commits and pushes versions.json; a nonzero exit is a real error.
+        ./check_versions.sh --update --force
+
+    - name: Trigger COPR build
+      # Nothing else reaches COPR: this repo has no COPR webhook.
+      env:
+        COPR_WEBHOOK_URL: ${{ secrets.COPR_WEBHOOK_URL }}
+      run: |
+        if [ -z "$COPR_WEBHOOK_URL" ]; then
+          echo "ERROR: COPR_WEBHOOK_URL secret is not set; COPR was not asked to build" >&2
+          exit 1
+        fi
+        for pkg in tailscale-derp; do
+          id=$(curl -fsS --retry 3 --max-time 60 -X POST "${COPR_WEBHOOK_URL%/}/$pkg/") || {
+            echo "ERROR: COPR did not accept the build request for $pkg" >&2
+            exit 1
+          }
+          echo "COPR build $id requested for $pkg"
+        done
+
+    - name: Display rebuild info
+      env:
+        REASON: ${{ inputs.reason }}
+      run: |
+        echo "Rebuild triggered"
+        echo "Reason: $REASON"
+        echo "Check COPR build status at: https://copr.fedorainfracloud.org/coprs/reversejames/tailscale-derp/"
+        echo ""
+        echo "Current versions:"
+        cat versions.json

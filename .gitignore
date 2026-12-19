@@ -1,0 +1,41 @@
+# Build artifacts in .copr directory (derper.service, derper.sysconfig and
+# tailscale-derp.spec.in are sources and are tracked)
+.copr/*.tar.gz
+.copr/*.src.rpm
+.copr/*.rpm
+.copr/tailscale-derp.spec
+.copr/tailscale-src/
+
+# Build artifacts
+*.tar.gz
+*.src.rpm
+*.rpm
+
+# Build directories
+BUILD/
+BUILDROOT/
+RPMS/
+SRPMS/
+SOURCES/
+SPECS/
+
+# Editor files
+*.swp
+*.swo
+*~
+.*.swp
+.#*
+\#*#
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# COPR build logs
+*.log
+build-*.log
+
+# Temporary files
+*.tmp
+*.bak
+*.orig

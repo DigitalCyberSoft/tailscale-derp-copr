@@ -1,0 +1,92 @@
+# Generated from tailscale-derp.spec.in by .copr/Makefile; edit the .in file.
+
+# Go binaries carry no DWARF the Fedora debuginfo tooling can use reliably.
+%global debug_package %{nil}
+
+%global commit      @COMMIT@
+%global shortcommit @SHORTCOMMIT@
+
+Name:           tailscale-derp
+Version:        @VERSION@
+Release:        @RELEASE@%{?dist}
+Summary:        Tailscale DERP relay server (derper)
+
+License:        BSD-3-Clause
+URL:            https://github.com/tailscale/tailscale/tree/main/cmd/derper
+Source0:        tailscale-%{version}.tar.gz
+Source1:        derper.service
+Source2:        derper.sysconfig
+
+# Only the bootstrap: tailscale's go.mod asks for a newer Go than Fedora
+# ships, so %%build has the go command fetch that toolchain itself. The
+# COPR project needs "Internet access during builds" enabled.
+BuildRequires:  golang
+BuildRequires:  systemd-rpm-macros
+
+Provides:       derper = %{version}-%{release}
+# --verify-clients needs a tailscaled on the same host, built from the same
+# revision (cmd/derper/README.md). It is optional, so only suggest it.
+Suggests:       tailscale = %{version}
+
+%{?systemd_requires}
+
+%description
+derper is Tailscale's DERP (Designated Encrypted Relay for Packets) server,
+built from cmd/derper of the tailscale %{version} release (commit
+%{shortcommit}). It relays encrypted WireGuard traffic between Tailscale
+nodes that cannot connect directly, and serves STUN.
+
+Set DERPER_HOSTNAME in /etc/sysconfig/derper before starting derper.service.
+
+%prep
+%setup -q -n tailscale-%{version}
+
+%build
+# GOTOOLCHAIN=auto lets Fedora's go download the release named in go.mod.
+# Proxy and checksum database are set explicitly so the toolchain and every
+# module are verified against sum.golang.org whatever the chroot's go.env says.
+export GOTOOLCHAIN=auto
+export GOPROXY=https://proxy.golang.org,direct
+export GOSUMDB=sum.golang.org
+export GOPATH="$PWD/.gopath"
+export GOCACHE="$PWD/.gocache"
+export GOFLAGS="-modcacherw -mod=readonly -trimpath"
+export CGO_ENABLED=0
+
+# Same version stamps as build_dist.sh: short x.y.z, long x.y.z-t<9-char hash>
+go build -buildmode=pie \
+    -ldflags "-B gobuildid -X tailscale.com/version.longStamp=%{version}-t%{shortcommit} -X tailscale.com/version.shortStamp=%{version}" \
+    -o derper ./cmd/derper
+
+%install
+install -D -p -m 0755 derper %{buildroot}%{_bindir}/derper
+install -D -p -m 0644 %{SOURCE1} %{buildroot}%{_unitdir}/derper.service
+install -D -p -m 0644 %{SOURCE2} %{buildroot}%{_sysconfdir}/sysconfig/derper
+
+%check
+# The stamp is what derper reports on /debug/ and in logs; fail on a plain
+# "go build" fallback such as 1.106.7-ERR-BuildInfo.
+test "$(./derper -version)" = "%{version}-t%{shortcommit}"
+
+%post
+%systemd_post derper.service
+
+%preun
+%systemd_preun derper.service
+
+%postun
+# Restarts derper on upgrade, which drops every connection it relays until
+# clients reconnect or fail over to another DERP region. Without the restart,
+# an update would not take effect until someone restarts derper by hand.
+%systemd_postun_with_restart derper.service
+
+%files
+%license LICENSE
+%doc cmd/derper/README.md
+%{_bindir}/derper
+%{_unitdir}/derper.service
+%config(noreplace) %{_sysconfdir}/sysconfig/derper
+
+%changelog
+* @CHANGELOG_DATE@ COPR Builder - %{version}-@RELEASE@
+- Automated build of cmd/derper from tailscale v%{version} (%{shortcommit})
